@@ -18,7 +18,7 @@ umask 022
 CONF=/etc/config/qpkg.conf
 QPKG_NAME="ComfyUI"
 QPKG_ROOT=$(/sbin/getcfg $QPKG_NAME Install_Path -f ${CONF})
-DEFAULT_REF=v0.45.0
+DEFAULT_REF=v0.46.4
 
 # Container Station's install path varies by machine. Ask qpkg.conf first, then
 # fall back to scanning /share. This runs again inside preflight, because at
@@ -48,6 +48,10 @@ export HOME="$STACK"
 export DOCKER_CONFIG="$STACK/.docker"
 
 log() { echo "$(date '+%F %T') $*" >> "$LOG"; }
+
+# For upgrade and rollback, which someone is watching in a terminal: write to
+# the log and say it on screen as well.
+say() { log "$*"; echo "$*"; }
 
 # App Center reports the package as enabled even when start fails, so a failure
 # that only lands in $LOG is invisible. Put it in the QTS system event log too,
@@ -150,15 +154,37 @@ do_stop() {
 # from the host is not reliable here: Container Station runs dockerd with
 # --userland-proxy=false, and hairpin traffic to 127.0.0.1 depends on sysctls
 # the NAS may not set.
+#
+# A container whose entrypoint cannot initialise CUDA restarts forever, and
+# waiting the full five minutes for it only looks like a hang. After a few
+# restarts with that message, stop waiting and say why. On a NAS that has been
+# up for a while the usual cause is host memory fragmentation, not the version:
+# the NVIDIA driver cannot get a contiguous block and dmesg shows
+# NV_ERR_NO_MEMORY. See section 2 of docs/HARDWARE-NOTES.md.
 wait_ready() {
     i=0
     while [ $i -lt 60 ]; do
         if $DOCKER exec comfyui python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8188/system_stats', timeout=5)" >/dev/null 2>&1; then
+            log "ComfyUI answered after about $((i * 5))s"
             return 0
         fi
+        RESTARTS=$($DOCKER inspect -f '{{.RestartCount}}' comfyui 2>/dev/null)
+        if [ "${RESTARTS:-0}" -ge 3 ] 2>/dev/null && \
+                $DOCKER logs --tail 40 comfyui 2>&1 | grep -q "CUDA unavailable"; then
+            say "ComfyUI cannot initialise CUDA, the container restarted $RESTARTS times. This is the host, not the ComfyUI version."
+            if dmesg 2>/dev/null | tail -n 200 | grep -q "NV_ERR_NO_MEMORY"; then
+                say "dmesg shows NV_ERR_NO_MEMORY: host memory is too fragmented for the NVIDIA driver. Reboot the NAS; see section 2 of docs/HARDWARE-NOTES.md."
+                say "$(grep Normal /proc/buddyinfo 2>/dev/null)"
+            else
+                say "Check dmesg for NVRM errors and the NVIDIA GPU Driver package."
+            fi
+            return 1
+        fi
+        [ $i -eq 0 ] && echo "Waiting for ComfyUI to answer, up to 5 minutes..."
         i=$((i + 1))
         sleep 5
     done
+    say "ComfyUI did not answer within 5 minutes. See: docker logs comfyui"
     return 1
 }
 
@@ -195,7 +221,7 @@ do_upgrade() {
     mkdir -p "$STACK/logs"
     preflight || { echo "preflight failed, see $LOG"; return 1; }
     [ -e "$STACK/ComfyUI.prev-$OLD" ] && { log "upgrade: $STACK/ComfyUI.prev-$OLD already exists, move it away first"; return 1; }
-    log "upgrade: $OLD -> $NEW"
+    say "upgrade: $OLD -> $NEW"
 
     # Nothing below touches the running service until the new image exists.
     # A tree left behind by an earlier rollback is reused instead of downloaded.
@@ -238,13 +264,13 @@ do_upgrade() {
     fi
 
     if switch_to "$NEW"; then
-        log "upgrade: now running $NEW. $OLD is kept for rollback: $STACK/ComfyUI.prev-$OLD and image $(image_name "$OLD"). Remove both once you are happy."
+        say "upgrade: now running $NEW. $OLD is kept for rollback: $STACK/ComfyUI.prev-$OLD and image $(image_name "$OLD"). Remove both once you are happy."
         return 0
     fi
 
-    log "upgrade: $NEW did not come up, rolling back to $OLD"
+    say "upgrade: $NEW did not come up, rolling back to $OLD"
     if [ -f "$STACK/ComfyUI.prev-$OLD/main.py" ] && [ "$(current_ref)" = "$NEW" ]; then
-        switch_to "$OLD" && log "upgrade: rolled back to $OLD" || log "upgrade: rollback to $OLD failed too, see above"
+        switch_to "$OLD" && say "upgrade: rolled back to $OLD" || say "upgrade: rollback to $OLD failed too, see above"
     fi
     return 1
 }
@@ -263,8 +289,14 @@ do_rollback() {
     if ! $DOCKER image inspect "$(image_name "$TO")" >/dev/null 2>&1; then
         log "rollback: image $(image_name "$TO") is gone, start will rebuild it"
     fi
-    log "rollback: $(current_ref) -> $TO"
-    switch_to "$TO"
+    FROM=$(current_ref)
+    say "rollback: $FROM -> $TO"
+    if switch_to "$TO"; then
+        say "rollback: now running $TO. $FROM is kept as $STACK/ComfyUI.prev-$FROM, upgrade $FROM switches back to it."
+        return 0
+    fi
+    say "rollback: $TO did not come up. Running '$0 rollback' again switches back to $FROM."
+    return 1
 }
 
 case "$1" in

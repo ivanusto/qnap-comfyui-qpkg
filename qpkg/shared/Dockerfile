@@ -6,7 +6,7 @@
 # waste. The driver side libcuda.so.1 is injected at runtime by nvidia-runtime.
 FROM python:3.12-slim-bookworm
 
-ARG COMFY_REF=v0.45.0
+ARG COMFY_REF=v0.46.4
 # The torch wheel index has to match the driver shipped by the NVIDIA_GPU_DRV
 # package. Read the CUDA version out of nvidia-smi and pick wheels no newer
 # than that. There is a table in the README.
@@ -87,6 +87,15 @@ RUN if grep -qw avx2 /proc/cpuinfo; then \
 # Manager to pip. It comes this late so that adding it did not invalidate the
 # cached torch layers of existing installs.
 RUN pip install --no-cache-dir "uv==0.13.1" && uv --version
+
+# torch.compile, which some workflows enable through the TorchCompileModel
+# node, generates kernels at run time with Triton, and Triton builds a small C
+# launcher with whatever C compiler it finds. The slim base has none, so
+# torch.compile fails there. Like uv this is a separate late layer, so adding
+# it keeps the cached torch layers of existing installs.
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev \
+    && rm -rf /var/lib/apt/lists/* \
+    && gcc --version | head -1
 
 # Versions that custom node requirements must never move. A requirements.txt
 # that says plain "torch" is satisfied by the pinned CUDA build, but one that

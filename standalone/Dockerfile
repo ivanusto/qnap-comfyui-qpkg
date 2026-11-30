@@ -13,7 +13,7 @@
 #     Docker create a directory in its place and the container then fails.
 FROM python:3.12-slim-bookworm
 
-ARG COMFY_REF=v0.45.0
+ARG COMFY_REF=v0.46.4
 # These must match the CUDA version your NVIDIA driver reports. Check with
 # nvidia-smi and see the table in the project README.
 ARG TORCH_INDEX=https://download.pytorch.org/whl/cu128
@@ -93,6 +93,15 @@ RUN if grep -qw avx2 /proc/cpuinfo; then \
 # Manager to pip. It comes this late so that adding it did not invalidate the
 # cached torch layers of existing installs.
 RUN pip install --no-cache-dir "uv==0.13.1" && uv --version
+
+# torch.compile, which some workflows enable through the TorchCompileModel
+# node, generates kernels at run time with Triton, and Triton builds a small C
+# launcher with whatever C compiler it finds. The slim base has none, so
+# torch.compile fails there. Like uv this is a separate late layer, so adding
+# it keeps the cached torch layers of existing installs.
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev \
+    && rm -rf /var/lib/apt/lists/* \
+    && gcc --version | head -1
 
 # Versions that custom node requirements must never move. A requirements.txt
 # that says plain "torch" is satisfied by the pinned CUDA build, but one that

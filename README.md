@@ -17,9 +17,9 @@ See [Reporting your hardware](#reporting-your-hardware).
 
 | NAS | CPU | GPU | Driver / CUDA | QTS | ComfyUI | Result |
 | --- | --- | --- | --- | --- | --- | --- |
-| Reference machine | x86, 8 cores, no AVX | 12 GB, sm_86 | 575.64.05 / 12.9 | 6.0.2; QuTS hero h6.1 Beta from v0.43.0 | v0.34.3 to v0.39.0, v0.43.0, v0.45.0; v0.42.1 CPU only | Works |
+| Reference machine | x86, 8 cores, no AVX | 12 GB, sm_86 | 575.64.05 / 12.9 | 6.0.2; QuTS hero h6.1 Beta from v0.43.0 | v0.34.3 to v0.39.0, v0.43.0, v0.45.0, v0.46.4; v0.42.1 CPU only | Works |
 | Second machine | AMD Ryzen, 6 cores, AVX2 | same card, sm_86 | 575.64.05 / 12.9 | QuTS hero h6.1 Beta | v0.39.0 to v0.42.1 | Works |
-| TS-h1277AFX ([#1](../../issues/1)) | AMD Ryzen 7 9700X, AVX2 | RTX 5060 Ti 16 GB, sm_120 | 575.64.05 / 12.9 | 6.0.2 | v0.39.0, standalone compose | Works; ComfyUI-Manager needed uv, shipped from 0.42.1-1 |
+| TS-h1277AFX ([#1](../../issues/1), [#4](../../issues/4)) | AMD Ryzen 7 9700X, AVX2 | RTX 5060 Ti 16 GB, sm_120 | 575.64.05 / 12.9; 580.159.04 / 13.0 from #4 | 6.0.2; QuTS hero h6.0.3 from #4 | v0.39.0; v0.45.4 on cu130; standalone compose | Works; ComfyUI-Manager needed uv, shipped from 0.42.1-1; torch.compile needed gcc, shipped from 0.46.4-1 |
 
 QNAP ships very different CPUs across its range, from Annapurna ARM parts to
 low-power Intel parts, newer Intel Core, and AMD Ryzen. Container Station and the NVIDIA driver
@@ -82,6 +82,12 @@ so stopping and starting the app again resumes from the step that failed.
 
 Installation creates `<Container>/comfyui/.env`. The PyTorch wheel index there
 must not be newer than the CUDA version your driver reports.
+
+From 0.46.4-1 the installer asks the driver itself: if `nvidia-smi` reports
+CUDA 13 or newer, a new `.env` gets the `cu130` wheels (torch 2.14.1,
+torchvision 0.29.1, torchaudio 2.11.0), otherwise `cu128`. The choice is logged
+in `qpkg.log`. An existing `.env` is never changed, so after upgrading the
+driver you switch by hand.
 
 | Driver reports | Use |
 | --- | --- |
@@ -192,7 +198,7 @@ Reinstalling the package does **not** change the ComfyUI version, because
 
 ```sh
 QPKG=$(getcfg ComfyUI Install_Path -f /etc/config/qpkg.conf)
-sh $QPKG/ComfyUI.sh upgrade v0.45.0
+sh $QPKG/ComfyUI.sh upgrade v0.46.4
 ```
 
 Pick the tag from the upstream
@@ -211,7 +217,7 @@ A failed download or build changes nothing. Progress goes to
 build; if yours might drop, run it detached:
 
 ```sh
-setsid sh $QPKG/ComfyUI.sh upgrade v0.45.0 > /dev/null 2>&1 < /dev/null &
+setsid sh $QPKG/ComfyUI.sh upgrade v0.46.4 > /dev/null 2>&1 < /dev/null &
 ```
 
 The previous version stays on disk as `ComfyUI.prev-<tag>` plus its image, so
@@ -220,6 +226,12 @@ going back is quick and needs no rebuild:
 ```sh
 sh $QPKG/ComfyUI.sh rollback
 ```
+
+From 0.46.4-1 both commands say on screen what they are doing and how long
+ComfyUI took to answer. If the container cannot initialise CUDA and keeps
+restarting, they stop waiting after a few restarts instead of sitting silent
+for five minutes, and say whether dmesg shows the host memory fragmentation
+described below. In that case reboot the NAS; switching versions does not help.
 
 Once you are happy with the new version, reclaim the space:
 
@@ -242,9 +254,9 @@ CUDA driver version is insufficient for CUDA runtime version`. ComfyUI
 disables the comfy-kitchen CUDA backend below cu130, but the new decode path
 in `comfy/text_encoders/llama.py` uses it anyway. Upstream supports CUDA 12
 only on GPUs that cannot run CUDA 13
-([#16449](https://github.com/Comfy-Org/ComfyUI/issues/16449)), and QNAP's
-NVIDIA GPU Driver package stops at 575 (CUDA 12.9), so this package stays on
-cu128.
+([#16449](https://github.com/Comfy-Org/ComfyUI/issues/16449)). QNAP's
+NVIDIA GPU Driver package stopped at 575 (CUDA 12.9) until 6.2.3, which ships
+580 (CUDA 13.0); with that driver use `cu130` and none of this applies.
 
 From v0.37.0-2 the package installs `custom_nodes/qnap_cu12_guard.py`, which
 turns that decode path off at startup when PyTorch is older than cu130 and does
@@ -256,6 +268,36 @@ it survives `upgrade`. If you applied the one-line change to `llama.py` suggeste
 v0.37.0-1, you can leave it or undo it; the next `upgrade` replaces that file
 anyway. The standalone compose file does not install the guard, so copy
 `qpkg/shared/qnap_cu12_guard.py` into its `custom_nodes` yourself.
+
+**Going from v0.45.0 to v0.46.4:** no new database migration, so `rollback`
+works. The Python dependencies barely move (frontend 1.59.6, workflow
+templates 0.11.121, embedded docs 0.5.17); torch, comfy-kitchen 0.2.41 and
+comfy-aimdo 0.6.0 are unchanged, so the CUDA 12 guard needs no change.
+Upstream drops `--directml`, which the package never used, and adds
+`--force-output-rerun`.
+
+From v0.46 ComfyUI prints a yellow `WARNING: PYTORCH CUDA VERSION BELOW 13.0`
+at startup on Turing and newer cards running a cu128 build. On a driver that
+reports CUDA 12.x it is expected and harmless here. If your NAS has NVIDIA GPU
+Driver 6.2.3 or later (driver 580, CUDA 13.0), switch `.env` to the `cu130`
+set from [the table above](#matching-the-cuda-wheels-to-your-driver) and
+restart; the package then rebuilds the image once.
+
+Install the 0.46.4-1 package before `upgrade v0.46.4`. It lists the 0.45.0-1
+`Dockerfile` and `docker-compose.yml` as unedited, so untouched copies are
+replaced on reinstall. The new `Dockerfile` adds `gcc` and `libc6-dev` in a late
+layer for `torch.compile` ([#4](../../issues/4)), so the upgrade build reuses
+the cached torch layers.
+
+Measured on the reference machine on one boot, GPU capped at 50 W, with the
+same seeds on both versions: every image came out pixel for pixel identical and
+the FLUX 3 Klein prompt upsampler wrote the identical caption. The Krea 2
+workflow with `TextGenerate` took 102.4 to 105.4 s on v0.45.0 and 103.0 to
+103.5 s on v0.46.4 once warm; the plain Krea 2 workflow 76.9 to 78.6 s against
+77.3 to 80.8 s; FLUX 3 Klein int8 with the upsampler 916 s against 909 s.
+`upgrade` with the image already built took 57 s including the source
+download; `rollback` to v0.45.0 took 28 s and `upgrade` back
+25 s, neither rebuilding anything.
 
 **Going from v0.43.0 to v0.45.0:** no new database migration, so `rollback`
 works. The Python dependencies barely move (comfy-kitchen 0.2.41, frontend

@@ -240,9 +240,11 @@ The upsampler then runs on the PyTorch fallback at about 1.1 s per token: 345
 tokens took about 6 minutes 20 seconds, and the full FLUX 3 Klein int8
 workflow took 691 s.
 
-This machine is stuck on CUDA 12. QNAP's NVIDIA GPU Driver 6.2.2, the newest
-package available, ships driver 575.64.05, which reports CUDA 12.9, so PyTorch
-has to be a cu128 build. ComfyUI disables comfy-kitchen's optimized CUDA ops
+This machine is on CUDA 12. QNAP's NVIDIA GPU Driver 6.2.2 ships driver
+575.64.05, which reports CUDA 12.9, so PyTorch has to be a cu128 build. 6.2.3
+ships 580.159.04 (CUDA 13.0) and runs cu130 builds
+([#4](https://github.com/ivanusto/qnap-comfyui-qpkg/issues/4)); this machine
+has not moved to it yet. ComfyUI disables comfy-kitchen's optimized CUDA ops
 below cu130, which is the warning `You need pytorch with cu130 or higher` at
 startup; they stay unused here. Upstream supports CUDA 12 only on GPUs that
 cannot run CUDA 13, and an sm_86 card can, so paths that assume cu130 are not
