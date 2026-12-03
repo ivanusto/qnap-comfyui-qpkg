@@ -17,7 +17,7 @@ See [Reporting your hardware](#reporting-your-hardware).
 
 | NAS | CPU | GPU | Driver / CUDA | QTS | ComfyUI | Result |
 | --- | --- | --- | --- | --- | --- | --- |
-| Reference machine | x86, 8 cores, no AVX | 12 GB, sm_86 | 575.64.05 / 12.9 | 6.0.2; QuTS hero h6.1 Beta from v0.43.0 | v0.34.3 to v0.39.0, v0.43.0, v0.45.0, v0.46.4; v0.42.1 CPU only | Works |
+| Reference machine | x86, 8 cores, no AVX | 12 GB, sm_86 | 575.64.05 / 12.9 | 6.0.2; QuTS hero h6.1 Beta from v0.43.0 | v0.34.3 to v0.39.0, v0.43.0, v0.45.0, v0.46.4, v0.47.0; v0.42.1 CPU only | Works |
 | Second machine | AMD Ryzen, 6 cores, AVX2 | same card, sm_86 | 575.64.05 / 12.9 | QuTS hero h6.1 Beta | v0.39.0 to v0.42.1 | Works |
 | TS-h1277AFX ([#1](../../issues/1), [#4](../../issues/4)) | AMD Ryzen 7 9700X, AVX2 | RTX 5060 Ti 16 GB, sm_120 | 575.64.05 / 12.9; 580.159.04 / 13.0 from #4 | 6.0.2; QuTS hero h6.0.3 from #4 | v0.39.0; v0.45.4 on cu130; standalone compose | Works; ComfyUI-Manager needed uv, shipped from 0.42.1-1; torch.compile needed gcc, shipped from 0.46.4-1 |
 
@@ -198,7 +198,7 @@ Reinstalling the package does **not** change the ComfyUI version, because
 
 ```sh
 QPKG=$(getcfg ComfyUI Install_Path -f /etc/config/qpkg.conf)
-sh $QPKG/ComfyUI.sh upgrade v0.46.4
+sh $QPKG/ComfyUI.sh upgrade v0.47.0
 ```
 
 Pick the tag from the upstream
@@ -217,7 +217,7 @@ A failed download or build changes nothing. Progress goes to
 build; if yours might drop, run it detached:
 
 ```sh
-setsid sh $QPKG/ComfyUI.sh upgrade v0.46.4 > /dev/null 2>&1 < /dev/null &
+setsid sh $QPKG/ComfyUI.sh upgrade v0.47.0 > /dev/null 2>&1 < /dev/null &
 ```
 
 The previous version stays on disk as `ComfyUI.prev-<tag>` plus its image, so
@@ -268,6 +268,31 @@ it survives `upgrade`. If you applied the one-line change to `llama.py` suggeste
 v0.37.0-1, you can leave it or undo it; the next `upgrade` replaces that file
 anyway. The standalone compose file does not install the guard, so copy
 `qpkg/shared/qnap_cu12_guard.py` into its `custom_nodes` yourself.
+
+**Going from v0.46.4 to v0.47.0:** no new database migration, so `rollback`
+works. The Python dependencies move a little (frontend 1.59.15, workflow
+templates 0.11.123, embedded docs 0.5.18, `av>=17.1.0`, comfy-kitchen 0.2.42);
+the torch trio and comfy-aimdo 0.6.0 are unchanged. comfy-kitchen 0.2.42 still
+gates its CUDA extension on `_EXT_AVAILABLE`, so the CUDA 12 guard needs no
+change. The new streaming text preview in `TextGenerate` runs on the same
+decode path the guard already covers.
+
+comfy-kitchen 0.2.42 rewrites some int8 kernels. In a desktop test with its
+CUDA extension active, FLUX 3 int8 images were no longer pixel identical to
+v0.46.4 with the same seed (PSNR 33.5 dB); going back to comfy-kitchen 0.2.41
+restored them. With cu128 the guard keeps those kernels off, and this was not
+compared on the NAS.
+
+Install the 0.47.0-1 package before `upgrade v0.47.0`. It lists the 0.46.4-1
+`Dockerfile` and `docker-compose.yml` as unedited, so untouched copies are
+replaced on reinstall. The image build itself is unchanged.
+
+Measured on the reference machine right after a reboot, GPU capped at 50 W, as
+a smoke test rather than a same-seed A/B: `upgrade` with the image already built
+took 128 s, ComfyUI answering about 105 s after its first cold start. The Krea 2
+workflow with `TextGenerate` ran in 280.5 s cold, then 116.2 and 103.8 s; the
+plain Krea 2 workflow in 78.6 to 80.8 s, peaking at 11873 MiB. No CUDA errors,
+no container restarts. `rollback` was not exercised for this release.
 
 **Going from v0.45.0 to v0.46.4:** no new database migration, so `rollback`
 works. The Python dependencies barely move (frontend 1.59.6, workflow
