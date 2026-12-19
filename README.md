@@ -17,8 +17,8 @@ See [Reporting your hardware](#reporting-your-hardware).
 
 | NAS | CPU | GPU | Driver / CUDA | QTS | ComfyUI | Result |
 | --- | --- | --- | --- | --- | --- | --- |
-| Reference machine | x86, 8 cores, no AVX | 12 GB, sm_86 | 575.64.05 / 12.9 | 6.0.2; QuTS hero h6.1 Beta from v0.43.0 | v0.34.3 to v0.39.0, v0.43.0, v0.45.0, v0.46.4, v0.47.0, v0.48.0; v0.42.1 CPU only | Works |
-| Second machine | AMD Ryzen, 6 cores, AVX2 | same card, sm_86 | 575.64.05 / 12.9 | QuTS hero h6.1 Beta | v0.39.0 to v0.42.1 | Works |
+| Reference machine | x86, 8 cores, no AVX | 12 GB, sm_86 | 575.64.05 / 12.9 | 6.0.2; QuTS hero h6.1 Beta from v0.43.0 | v0.34.3 to v0.39.0, v0.43.0, v0.45.0, v0.46.4, v0.47.0, v0.48.0, v0.49.3; v0.42.1 CPU only | Works |
+| Second machine | AMD Ryzen, 6 cores, AVX2 | same card, sm_86 | 575.64.05 / 12.9 | QuTS hero h6.1 Beta | v0.39.0 to v0.42.1; v0.49.3 image build and CPU test only, after the card moved out | Works |
 | TS-h1277AFX ([#1](../../issues/1), [#4](../../issues/4)) | AMD Ryzen 7 9700X, AVX2 | RTX 5060 Ti 16 GB, sm_120 | 575.64.05 / 12.9; 580.159.04 / 13.0 from #4 | 6.0.2; QuTS hero h6.0.3 from #4 | v0.39.0; v0.45.4 on cu130; standalone compose | Works; ComfyUI-Manager needed uv, shipped from 0.42.1-1; torch.compile needed gcc, shipped from 0.46.4-1 |
 
 QNAP ships very different CPUs across its range, from Annapurna ARM parts to
@@ -198,7 +198,7 @@ Reinstalling the package does **not** change the ComfyUI version, because
 
 ```sh
 QPKG=$(getcfg ComfyUI Install_Path -f /etc/config/qpkg.conf)
-sh $QPKG/ComfyUI.sh upgrade v0.48.0
+sh $QPKG/ComfyUI.sh upgrade v0.49.3
 ```
 
 Pick the tag from the upstream
@@ -217,7 +217,7 @@ A failed download or build changes nothing. Progress goes to
 build; if yours might drop, run it detached:
 
 ```sh
-setsid sh $QPKG/ComfyUI.sh upgrade v0.48.0 > /dev/null 2>&1 < /dev/null &
+setsid sh $QPKG/ComfyUI.sh upgrade v0.49.3 > /dev/null 2>&1 < /dev/null &
 ```
 
 The previous version stays on disk as `ComfyUI.prev-<tag>` plus its image, so
@@ -268,6 +268,43 @@ it survives `upgrade`. If you applied the one-line change to `llama.py` suggeste
 v0.37.0-1, you can leave it or undo it; the next `upgrade` replaces that file
 anyway. The standalone compose file does not install the guard, so copy
 `qpkg/shared/qnap_cu12_guard.py` into its `custom_nodes` yourself.
+
+**Going from v0.48.0 to v0.49.3:** no new database migration, so `rollback`
+works. The Python dependencies move a little (frontend 1.61.21, workflow
+templates 0.11.142, embedded docs 0.5.20, comfy-kitchen 0.2.44); the torch trio
+and comfy-aimdo 0.6.2 are unchanged. comfy-kitchen 0.2.44 adds native kernels
+for Turing (sm_75) cards, and every call site it adds still checks
+`_EXT_AVAILABLE`, so the CUDA 12 guard needs no change and those paths fall
+back to torch below cu130 as before. Upstream changed the Qwen3.5 text
+generation code again (`qwen35.py`); the `TextGenerate` workflow below
+exercises it.
+
+New in this range: a `Chat` node (its chat box is not in frontend 1.61.21 yet,
+so a queued Chat node waits for input), `Seamless Tiling` nodes for the model
+and the VAE, and `--fast diffusion_graphs`. The package starts ComfyUI without
+`--fast`, so nothing changes unless you add it.
+
+Install the 0.49.3-1 package before `upgrade v0.49.3`. It lists the 0.48.0-1
+`Dockerfile` and `docker-compose.yml` as unedited, so untouched copies are
+replaced on reinstall. The image build itself is unchanged.
+
+Measured on the reference machine right after a reboot, GPU capped at 50 W, as
+a smoke test rather than a same-seed A/B: `upgrade` with the image already built
+took 120 s, ComfyUI answering about 95 s after its first cold start. The Krea 2
+workflow with `TextGenerate` ran in 276.6 s cold, then 106.4 and 106.1 s; the
+plain Krea 2 workflow in 77.5 to 80.1 s, peaking at 11753 MiB. No CUDA errors,
+no container restarts. `rollback` was not exercised for this release.
+
+The image also built on the second machine (AMD Ryzen with AVX2, resolving
+kornia 0.9.2 with kornia_rs 0.2.0 like the reference machine), and ComfyUI
+v0.49.3 passed `--cpu --quick-test-for-ci` there with the guard loaded. That
+machine has no GPU at the moment, so App Center refused the package because the
+NVIDIA GPU Driver QPKG was not running, which is the dependency check doing its
+job. From 0.49.3-1 that refusal reads "You must first install and start
+Container Station 3.0 or later and the NVIDIA GPU Driver QPKG" instead of a
+garbled sentence. If you install from an SSH session with `sudo`, keep
+`/usr/local/bin` on `PATH`, otherwise the QTS installer stops with
+`env: can't execute 'python'`.
 
 **Going from v0.47.0 to v0.48.0:** no new database migration, so `rollback`
 works. The Python dependencies move a little (frontend 1.61.13, workflow
