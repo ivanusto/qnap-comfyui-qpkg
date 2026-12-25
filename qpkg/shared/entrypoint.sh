@@ -14,15 +14,36 @@ die() { echo "[entrypoint] $*" >&2; exit 1; }
 # the container itself and are gone after the next stop, because stopping the
 # app removes the container. With COMFY_NODE_REQUIREMENTS=install, every
 # custom_nodes/*/requirements.txt is installed under pip-extra instead, where it
-# survives. It runs again only when one of those files changes. --prefix rather
-# than --target, because --target ignores what the image already has and would
-# install a second copy of torch.
+# survives. It runs again only when one of those files or the image changes.
+# --prefix rather than --target, because --target ignores what the image already
+# has and would install a second copy of torch.
 # The image puts $PIP_EXTRA/prefix/lib/python3.12/site-packages and $PIP_EXTRA
 # on PYTHONPATH.
 PIP_EXTRA=/opt/pip-extra
 
 if [ "${COMFY_NODE_REQUIREMENTS:-off}" = "install" ]; then
     STAMP="$PIP_EXTRA/.node-requirements.sha256"
+    # Packages under prefix were resolved against the image of that day and sit
+    # in front of the image on PYTHONPATH. After an upgrade a stale copy there,
+    # such as a huggingface_hub older than the image's transformers accepts,
+    # shadows the new one and breaks imports. When the image's packages change,
+    # start over with an empty prefix and keep the old one aside. The stamp is
+    # written before installing, so a retry after a failed install does not
+    # push the good copy out.
+    IMAGE_STAMP="$PIP_EXTRA/.image-packages.sha256"
+    IMAGE_LIST=/opt/image-packages.txt
+    [ -f "$IMAGE_LIST" ] || IMAGE_LIST=/opt/constraints.txt
+    IMAGE_SUM=$(sha256sum < "$IMAGE_LIST" | cut -d' ' -f1)
+    if [ "$IMAGE_SUM" != "$(cat "$IMAGE_STAMP" 2>/dev/null)" ]; then
+        if [ -d "$PIP_EXTRA/prefix" ]; then
+            echo "[entrypoint] image packages changed, reinstalling custom node requirements"
+            echo "[entrypoint] the old packages are kept in pip-extra/prefix.previous, reinstall any you added by hand"
+            rm -rf "$PIP_EXTRA/prefix.previous"
+            mv "$PIP_EXTRA/prefix" "$PIP_EXTRA/prefix.previous"
+        fi
+        rm -f "$STAMP"
+        echo "$IMAGE_SUM" > "$IMAGE_STAMP"
+    fi
     SUM=$(for r in "$COMFY_DIR"/custom_nodes/*/requirements.txt; do
               [ -f "$r" ] && echo "$r" && cat "$r"
           done | sha256sum | cut -d' ' -f1)

@@ -6,14 +6,10 @@
 # waste. The driver side libcuda.so.1 is injected at runtime by nvidia-runtime.
 FROM python:3.12-slim-bookworm
 
-ARG COMFY_REF=v0.49.3
-# The torch wheel index has to match the driver shipped by the NVIDIA_GPU_DRV
-# package. Read the CUDA version out of nvidia-smi and pick wheels no newer
-# than that. There is a table in the README.
-ARG TORCH_INDEX=https://download.pytorch.org/whl/cu128
-ARG TORCH_VERSION=2.9.1+cu128
-ARG TORCHVISION_VERSION=0.24.1+cu128
-ARG TORCHAUDIO_VERSION=2.9.1+cu128
+# Every ARG is declared right before the first step that needs it. A declared ARG
+# is part of the environment of each RUN below it, so a new COMFY_REF at the top
+# of the file used to invalidate the apt and torch layers and download several
+# GB again on every upgrade.
 
 # pip's default socket timeout is 15 seconds and the pip bundled with Python
 # 3.12 cannot resume a download. A single CDN stall that long in the middle of
@@ -43,6 +39,14 @@ RUN python -m venv /opt/venv \
 #   undefined symbol: torch_library_impl
 # That error does not surface during pip install. It surfaces much later, when
 # ComfyUI imports comfy.ldm.lightricks.vae.audio_vae.
+#
+# The torch wheel index has to match the driver shipped by the NVIDIA_GPU_DRV
+# package. Read the CUDA version out of nvidia-smi and pick wheels no newer
+# than that. There is a table in the README.
+ARG TORCH_INDEX=https://download.pytorch.org/whl/cu128
+ARG TORCH_VERSION=2.9.1+cu128
+ARG TORCHVISION_VERSION=0.24.1+cu128
+ARG TORCHAUDIO_VERSION=2.9.1+cu128
 RUN pip install --no-cache-dir --index-url "${TORCH_INDEX}" \
         "torch==${TORCH_VERSION}" \
         "torchvision==${TORCHVISION_VERSION}" \
@@ -50,6 +54,7 @@ RUN pip install --no-cache-dir --index-url "${TORCH_INDEX}" \
 
 # Only requirements.txt is baked in. The source tree itself is a bind mount so
 # that upgrading ComfyUI does not mean rebuilding this image.
+ARG COMFY_REF=v0.50.0
 ADD https://raw.githubusercontent.com/comfyanonymous/ComfyUI/${COMFY_REF}/requirements.txt /tmp/requirements.txt
 
 # Strip the torch trio, otherwise pip reinstalls them from the default index and
@@ -102,7 +107,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev \
 # asks for a newer torch would otherwise pull a CUDA 13 wheel from PyPI and
 # break every node on a CUDA 12 driver. The entrypoint passes this file as a
 # constraint, so such a node fails to install instead.
-RUN pip freeze | grep -iE '^(torch|torchvision|torchaudio|comfy[-_]kitchen|comfy[-_]aimdo|kornia|kornia[-_]rs)==' > /opt/constraints.txt \
+# ComfyUI's own requirement ranges are added, so a node cannot shadow, say,
+# tokenizers with a release ComfyUI no longer accepts.
+# image-packages.txt lets the entrypoint notice that the image changed.
+RUN pip freeze > /opt/image-packages.txt \
+    && grep -iE '^(torch|torchvision|torchaudio|comfy[-_]kitchen|comfy[-_]aimdo|kornia|kornia[-_]rs)==' /opt/image-packages.txt > /opt/constraints.txt \
+    && grep -E '^[A-Za-z0-9]' /tmp/req-notorch.txt >> /opt/constraints.txt \
     && cat /opt/constraints.txt
 
 # Dependencies for custom nodes live in the pip-extra bind mount, see the

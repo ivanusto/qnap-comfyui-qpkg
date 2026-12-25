@@ -18,7 +18,7 @@ umask 022
 CONF=/etc/config/qpkg.conf
 QPKG_NAME="ComfyUI"
 QPKG_ROOT=$(/sbin/getcfg $QPKG_NAME Install_Path -f ${CONF})
-DEFAULT_REF=v0.49.3
+DEFAULT_REF=v0.50.0
 
 # Container Station's install path varies by machine. Ask qpkg.conf first, then
 # fall back to scanning /share. This runs again inside preflight, because at
@@ -153,7 +153,9 @@ do_stop() {
 # Ask ComfyUI itself, from inside the container. Curling the published port
 # from the host is not reliable here: Container Station runs dockerd with
 # --userland-proxy=false, and hairpin traffic to 127.0.0.1 depends on sysctls
-# the NAS may not set.
+# the NAS may not set. Use the /api route: from v0.50 ComfyUI warns that routes
+# without that prefix will be removed, and a check that stops answering would
+# make every upgrade look failed and roll back.
 #
 # A container whose entrypoint cannot initialise CUDA restarts forever, and
 # waiting the full five minutes for it only looks like a hang. After a few
@@ -164,7 +166,7 @@ do_stop() {
 wait_ready() {
     i=0
     while [ $i -lt 60 ]; do
-        if $DOCKER exec comfyui python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8188/system_stats', timeout=5)" >/dev/null 2>&1; then
+        if $DOCKER exec comfyui python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8188/api/system_stats', timeout=5)" >/dev/null 2>&1; then
             log "ComfyUI answered after about $((i * 5))s"
             return 0
         fi

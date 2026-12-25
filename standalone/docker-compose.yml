@@ -49,7 +49,7 @@ services:
       # block, so a single $ would be eaten before Docker ever sees it.
       context: .
       args:
-        COMFY_REF: v0.49.3
+        COMFY_REF: v0.50.0
         TORCH_INDEX: https://download.pytorch.org/whl/cu128
         TORCH_VERSION: 2.9.1+cu128
         TORCHVISION_VERSION: 0.24.1+cu128
@@ -70,13 +70,10 @@ services:
         #     Docker create a directory in its place and the container then fails.
         FROM python:3.12-slim-bookworm
 
-        ARG COMFY_REF=v0.49.3
-        # These must match the CUDA version your NVIDIA driver reports. Check with
-        # nvidia-smi and see the table in the project README.
-        ARG TORCH_INDEX=https://download.pytorch.org/whl/cu128
-        ARG TORCH_VERSION=2.9.1+cu128
-        ARG TORCHVISION_VERSION=0.24.1+cu128
-        ARG TORCHAUDIO_VERSION=2.9.1+cu128
+        # Every ARG is declared right before the first step that needs it. A declared ARG
+        # is part of the environment of each RUN below it, so a new COMFY_REF at the top
+        # of the file used to invalidate the apt and torch layers and download several
+        # GB again on every upgrade.
 
         # pip's default socket timeout is 15 seconds and the pip bundled with Python
         # 3.12 cannot resume a download. A single CDN stall that long in the middle of
@@ -103,12 +100,20 @@ services:
         # incompatible torchaudio, which fails at import with
         #   undefined symbol: torch_library_impl
         # and not during pip install.
+        #
+        # These must match the CUDA version your NVIDIA driver reports. Check with
+        # nvidia-smi and see the table in the project README.
+        ARG TORCH_INDEX=https://download.pytorch.org/whl/cu128
+        ARG TORCH_VERSION=2.9.1+cu128
+        ARG TORCHVISION_VERSION=0.24.1+cu128
+        ARG TORCHAUDIO_VERSION=2.9.1+cu128
         RUN pip install --no-cache-dir --index-url "$${TORCH_INDEX}" \
                 "torch==$${TORCH_VERSION}" \
                 "torchvision==$${TORCHVISION_VERSION}" \
                 "torchaudio==$${TORCHAUDIO_VERSION}"
 
         # ComfyUI source goes into the image here.
+        ARG COMFY_REF=v0.50.0
         RUN curl -fsSL "https://codeload.github.com/comfyanonymous/ComfyUI/tar.gz/refs/tags/$${COMFY_REF}" \
                 -o /tmp/comfyui.tar.gz \
             && mkdir -p /opt/ComfyUI \
@@ -165,7 +170,12 @@ services:
         # asks for a newer torch would otherwise pull a CUDA 13 wheel from PyPI and
         # break every node on a CUDA 12 driver. The entrypoint passes this file as a
         # constraint, so such a node fails to install instead.
-        RUN pip freeze | grep -iE '^(torch|torchvision|torchaudio|comfy[-_]kitchen|comfy[-_]aimdo|kornia|kornia[-_]rs)==' > /opt/constraints.txt \
+        # ComfyUI's own requirement ranges are added, so a node cannot shadow, say,
+        # tokenizers with a release ComfyUI no longer accepts.
+        # image-packages.txt lets the entrypoint notice that the image changed.
+        RUN pip freeze > /opt/image-packages.txt \
+            && grep -iE '^(torch|torchvision|torchaudio|comfy[-_]kitchen|comfy[-_]aimdo|kornia|kornia[-_]rs)==' /opt/image-packages.txt > /opt/constraints.txt \
+            && grep -E '^[A-Za-z0-9]' /tmp/req.txt >> /opt/constraints.txt \
             && cat /opt/constraints.txt
 
         # Dependencies for custom nodes live in the pip-extra bind mount, see the
@@ -260,15 +270,36 @@ services:
         # container itself and are gone whenever the container is recreated, for
         # example by an image rebuild. With COMFY_NODE_REQUIREMENTS=install, every
         # custom_nodes/*/requirements.txt is installed under pip-extra instead, where it
-        # survives. It runs again only when one of those files changes. --prefix rather
-        # than --target, because --target ignores what the image already has and would
-        # install a second copy of torch.
+        # survives. It runs again only when one of those files or the image changes.
+        # --prefix rather than --target, because --target ignores what the image already
+        # has and would install a second copy of torch.
         # The image puts $$PIP_EXTRA/prefix/lib/python3.12/site-packages and $$PIP_EXTRA
         # on PYTHONPATH.
         PIP_EXTRA=/opt/pip-extra
 
         if [ "$${COMFY_NODE_REQUIREMENTS:-off}" = "install" ]; then
             STAMP="$$PIP_EXTRA/.node-requirements.sha256"
+            # Packages under prefix were resolved against the image of that day and sit
+            # in front of the image on PYTHONPATH. After an upgrade a stale copy there,
+            # such as a huggingface_hub older than the image's transformers accepts,
+            # shadows the new one and breaks imports. When the image's packages change,
+            # start over with an empty prefix and keep the old one aside. The stamp is
+            # written before installing, so a retry after a failed install does not
+            # push the good copy out.
+            IMAGE_STAMP="$$PIP_EXTRA/.image-packages.sha256"
+            IMAGE_LIST=/opt/image-packages.txt
+            [ -f "$$IMAGE_LIST" ] || IMAGE_LIST=/opt/constraints.txt
+            IMAGE_SUM=$$(sha256sum < "$$IMAGE_LIST" | cut -d' ' -f1)
+            if [ "$$IMAGE_SUM" != "$$(cat "$$IMAGE_STAMP" 2>/dev/null)" ]; then
+                if [ -d "$$PIP_EXTRA/prefix" ]; then
+                    echo "[entrypoint] image packages changed, reinstalling custom node requirements"
+                    echo "[entrypoint] the old packages are kept in pip-extra/prefix.previous, reinstall any you added by hand"
+                    rm -rf "$$PIP_EXTRA/prefix.previous"
+                    mv "$$PIP_EXTRA/prefix" "$$PIP_EXTRA/prefix.previous"
+                fi
+                rm -f "$$STAMP"
+                echo "$$IMAGE_SUM" > "$$IMAGE_STAMP"
+            fi
             SUM=$$(for r in /opt/ComfyUI/custom_nodes/*/requirements.txt; do
                       [ -f "$$r" ] && echo "$$r" && cat "$$r"
                   done | sha256sum | cut -d' ' -f1)
@@ -332,7 +363,7 @@ services:
         WORKDIR /opt/ComfyUI
         ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/entrypoint.sh"]
 
-    image: comfyui-standalone:v0.49.3
+    image: comfyui-standalone:v0.50.0
     container_name: comfyui
     restart: unless-stopped
 

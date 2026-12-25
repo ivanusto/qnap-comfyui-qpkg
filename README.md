@@ -17,7 +17,7 @@ See [Reporting your hardware](#reporting-your-hardware).
 
 | NAS | CPU | GPU | Driver / CUDA | QTS | ComfyUI | Result |
 | --- | --- | --- | --- | --- | --- | --- |
-| Reference machine | x86, 8 cores, no AVX | 12 GB, sm_86 | 575.64.05 / 12.9 | 6.0.2; QuTS hero h6.1 Beta from v0.43.0 | v0.34.3 to v0.39.0, v0.43.0, v0.45.0, v0.46.4, v0.47.0, v0.48.0, v0.49.3; v0.42.1 CPU only | Works |
+| Reference machine | x86, 8 cores, no AVX | 12 GB, sm_86 | 575.64.05 / 12.9; 580.159.04 / 13.0 from v0.50.0 | 6.0.2; QuTS hero h6.1 Beta from v0.43.0 | v0.34.3 to v0.39.0, v0.43.0, v0.45.0, v0.46.4, v0.47.0, v0.48.0, v0.49.3, v0.50.0 on cu130; v0.42.1 CPU only | Works |
 | Second machine | AMD Ryzen, 6 cores, AVX2 | same card, sm_86 | 575.64.05 / 12.9 | QuTS hero h6.1 Beta | v0.39.0 to v0.42.1; v0.49.3 image build and CPU test only, after the card moved out | Works |
 | TS-h1277AFX ([#1](../../issues/1), [#4](../../issues/4)) | AMD Ryzen 7 9700X, AVX2 | RTX 5060 Ti 16 GB, sm_120 | 575.64.05 / 12.9; 580.159.04 / 13.0 from #4 | 6.0.2; QuTS hero h6.0.3 from #4 | v0.39.0; v0.45.4 on cu130; standalone compose | Works; ComfyUI-Manager needed uv, shipped from 0.42.1-1; torch.compile needed gcc, shipped from 0.46.4-1 |
 
@@ -96,10 +96,14 @@ driver you switch by hand.
 | CUDA 12.9 or newer | `cu128` (the default) |
 | CUDA 13.0 or newer, driver 580+ | `cu130` |
 
-Edit `TORCH_INDEX` and the three version pins together, then restart the
-package. Keep `torch`, `torchvision` and `torchaudio` on matching releases; a
-mismatch fails at runtime with `undefined symbol: torch_library_impl` and not at
-install time.
+Edit `TORCH_INDEX` and the three version pins together. Keep `torch`,
+`torchvision` and `torchaudio` on matching releases; a mismatch fails at runtime
+with `undefined symbol: torch_library_impl` and not at install time.
+
+A restart rebuilds the image only when the image for the current version is
+missing, so editing the pins alone changes nothing. Either edit them right
+before an `upgrade`, whose build then uses them, or stop the app, remove the
+image with `docker rmi comfyui-nas:<version>` and start it again.
 
 ## Layout (package install)
 
@@ -160,13 +164,23 @@ COMFY_NODE_REQUIREMENTS=install
 
 At startup the entrypoint then runs `pip install` for every
 `custom_nodes/*/requirements.txt` into `pip-extra/prefix`, which is on
-`PYTHONPATH` and survives restarts and upgrades. It reruns only when one of
-those files changes; look for `installing requirements for <node>` in the
-container log. The installed `torch`, `torchvision`, `torchaudio`,
-`comfy-kitchen`, `comfy-aimdo`, `kornia` and `kornia_rs` are passed as constraints, so a
-node that asks for a different torch fails to install, with
-`<node>: install failed` in the log, instead of replacing the CUDA 12 build and
-breaking everything else. A failed node is retried on the next start. On CPUs
+`PYTHONPATH` and survives restarts. It reruns only when one of those files or
+the image changes; look for `installing requirements for <node>` in the
+container log.
+
+After an `upgrade` or `rollback` the packages in `prefix` no longer match the
+image, and an old copy there shadows the newer one in the image
+([#6](../../issues/6)). From 0.50.0-1 the entrypoint therefore moves `prefix`
+to `prefix.previous`, replacing the one kept from last time, and installs the
+requirements again, which needs internet access. Anything you added to `prefix`
+by hand has to be installed again too. With the setting `off` nothing in
+`pip-extra` is touched.
+
+The installed `torch`, `torchvision`, `torchaudio`, `comfy-kitchen`,
+`comfy-aimdo`, `kornia` and `kornia_rs`, and from 0.50.0-1 the version ranges in
+ComfyUI's own `requirements.txt`, are passed as constraints. A node that asks
+for a different torch fails to install, with `<node>: install failed` in the
+log, instead of replacing the CUDA build and breaking everything else. A failed node is retried on the next start. On CPUs
 without AVX2 it also adds `polars-runtime-compat`, because the default polars
 runtime crashes them, see section 1 of
 [docs/HARDWARE-NOTES.md](docs/HARDWARE-NOTES.md).
@@ -198,7 +212,7 @@ Reinstalling the package does **not** change the ComfyUI version, because
 
 ```sh
 QPKG=$(getcfg ComfyUI Install_Path -f /etc/config/qpkg.conf)
-sh $QPKG/ComfyUI.sh upgrade v0.49.3
+sh $QPKG/ComfyUI.sh upgrade v0.50.0
 ```
 
 Pick the tag from the upstream
@@ -207,7 +221,8 @@ Pick the tag from the upstream
 1. Downloads the new source next to the current one.
 2. Builds a new image, tagged with the new version, while the running version
    keeps serving. This takes 15 to 30 minutes, because the Python dependencies
-   change between releases.
+   change between releases. With the `Dockerfile` from 0.50.0-1 later upgrades
+   reuse the cached torch layers instead of downloading them again.
 3. Stops the container, swaps the source tree, updates `COMFY_REF` in `.env`
    and starts again, then waits for ComfyUI to answer.
 4. If the new version does not come up, it swaps back and starts the old one.
@@ -217,7 +232,7 @@ A failed download or build changes nothing. Progress goes to
 build; if yours might drop, run it detached:
 
 ```sh
-setsid sh $QPKG/ComfyUI.sh upgrade v0.49.3 > /dev/null 2>&1 < /dev/null &
+setsid sh $QPKG/ComfyUI.sh upgrade v0.50.0 > /dev/null 2>&1 < /dev/null &
 ```
 
 The previous version stays on disk as `ComfyUI.prev-<tag>` plus its image, so
@@ -268,6 +283,49 @@ it survives `upgrade`. If you applied the one-line change to `llama.py` suggeste
 v0.37.0-1, you can leave it or undo it; the next `upgrade` replaces that file
 anyway. The standalone compose file does not install the guard, so copy
 `qpkg/shared/qnap_cu12_guard.py` into its `custom_nodes` yourself.
+
+**Going from v0.49.3 to v0.50.0:** no new database migration, so `rollback`
+works. The Python dependencies move a little (frontend 1.62.3, workflow
+templates 0.11.145, embedded docs 0.5.21, comfy-kitchen 0.2.45, tokenizers
+0.22.2 or later). comfy-aimdo 0.6.2 is unchanged. ComfyUI itself no longer
+imports `transformers`, which stays in the image for custom nodes. The CUDA 12
+guard needs no change.
+
+Install the 0.50.0-1 package before `upgrade v0.50.0`. It lists the 0.49.3-1
+`Dockerfile` and `docker-compose.yml` as unedited, so untouched copies are
+replaced on reinstall. Three things change in the package:
+
+- Every release so far downloaded torch again on `upgrade`, because the
+  `Dockerfile` declared `COMFY_REF` at the top and a new value invalidated every
+  layer below it. The version is now declared after the torch layers. This
+  upgrade still rebuilds everything once.
+- With `COMFY_NODE_REQUIREMENTS=install`, custom node dependencies are installed
+  again when the image changes, see [Custom nodes](#custom-nodes) and
+  [#6](../../issues/6).
+- The readiness check of `upgrade` and `rollback` asks `/api/system_stats`
+  instead of `/system_stats`. v0.50.0 warns that routes without the `/api`
+  prefix will be removed. Scripts of your own that call `/prompt`, `/history`
+  or `/view` should move to `/api/...` as well.
+
+Smoke-tested on the reference machine (no AVX, 12 GB sm_86 card capped at 50 W),
+which moved to driver 580.159.04 and the `cu130` set with this release:
+
+| Workflow | v0.49.3, cu128 | v0.50.0, cu130 |
+| --- | --- | --- |
+| Krea 2 with `TextGenerate`, cold | 276.6 s | 301.6 s |
+| Krea 2 with `TextGenerate`, warm | 106.4 and 106.1 s | 83.7 and 80.5 s |
+| Krea 2 alone | 77.5 to 80.1 s | 71.4, 65.8 and 65.8 s |
+| Highest VRAM use in these runs | 11753 MiB | 11581 MiB |
+
+FLUX 3 Klein int8 with prompt expansion took 466 s in one run. The same
+prompt and seed took 909 s on v0.46.4 with cu128, where the guard turns the
+native decode kernels off, but the expanded prompt came out different and
+slightly shorter this time. ComfyUI, torch and the driver changed together, and
+the Krea 2 seeds differ between the columns, so the differences cannot be
+credited to any one of them. All times are wall time as seen by the client. The
+cold run mostly measures reading the weights from disk. There were no CUDA
+errors and no container restarts. `rollback`, the image build on an AVX2 CPU and
+the build of the standalone compose file were not exercised for this release.
 
 **Going from v0.48.0 to v0.49.3:** no new database migration, so `rollback`
 works. The Python dependencies move a little (frontend 1.61.21, workflow
@@ -363,8 +421,8 @@ From v0.46 ComfyUI prints a yellow `WARNING: PYTORCH CUDA VERSION BELOW 13.0`
 at startup on Turing and newer cards running a cu128 build. On a driver that
 reports CUDA 12.x it is expected and harmless here. If your NAS has NVIDIA GPU
 Driver 6.2.3 or later (driver 580, CUDA 13.0), switch `.env` to the `cu130`
-set from [the table above](#matching-the-cuda-wheels-to-your-driver) and
-restart; the package then rebuilds the image once.
+set and rebuild the image as described
+[above](#matching-the-cuda-wheels-to-your-driver).
 
 Install the 0.46.4-1 package before `upgrade v0.46.4`. It lists the 0.45.0-1
 `Dockerfile` and `docker-compose.yml` as unedited, so untouched copies are
